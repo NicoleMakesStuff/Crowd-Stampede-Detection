@@ -25,7 +25,7 @@ def update_virtual_grid(pressure):
     grid = st.session_state.grid
 
     # Fade previous values (simulate movement decay)
-    grid *= 0.85
+    grid *= 0.95
 
     # Random position of activity
     x = random.randint(0, GRID_SIZE - 1)
@@ -41,27 +41,40 @@ def update_virtual_grid(pressure):
         for dy in [-1, 0, 1]:
             nx, ny = x + dx, y + dy
             if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
-                noise = random.uniform(0.3, 0.6)
+                noise = random.uniform(0.6, 0.9)
                 grid[nx, ny] += normalized_pressure * noise
 
     grid[:] = np.clip(grid, 0, 1)
 
 def calculate_risk():
     grid = st.session_state.grid
+    
     avg_pressure = np.mean(grid)
-    active_tiles = np.sum(grid > 0.6)
+    active_tiles = np.sum(grid > 0.5)
 
-    if avg_pressure > 0.5 and active_tiles > 40:
+    # Initialize counter if not exists
+    if "risk_counter" not in st.session_state:
+        st.session_state.risk_counter = 0
+
+    # Sustained pressure logic
+    if avg_pressure > 0.3:
+        st.session_state.risk_counter += 1
+    else:
+        st.session_state.risk_counter = 0
+
+    # Risk classification
+    if st.session_state.risk_counter > 5 and active_tiles > 15:
         return "HIGH RISK"
-    elif avg_pressure > 0.3:
+    elif avg_pressure > 0.2:
         return "MEDIUM RISK"
     else:
         return "SAFE"
 
+
 def draw_heatmap():
     grid = st.session_state.grid
     fig, ax = plt.subplots()
-    heatmap = ax.imshow(grid, cmap="hot", vmin=0, vmax=1)
+    heatmap = ax.imshow(grid, cmap="RdYlGn_r", vmin=0, vmax=1)
     plt.colorbar(heatmap)
     ax.set_title("Virtual Crowd Pressure Map")
     return fig
