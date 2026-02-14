@@ -1,6 +1,7 @@
 "use client"
 
 import { useRef, useEffect, useCallback } from "react"
+import { generateBuildingLayout } from "@/lib/building-layout"
 
 const GRID_SIZE = 40
 
@@ -52,6 +53,17 @@ interface FloorGridProps {
 export function FloorGrid({ grid, showRegionOverlay, regionGrid }: FloorGridProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const imageRef = useRef<HTMLImageElement | null>(null)
+
+  // Load image once
+  useEffect(() => {
+    const img = new Image()
+    img.src = "/floor-plan-background.png"
+    img.onload = () => {
+      imageRef.current = img
+      // Trigger a redraw if canvas is ready is handled by next render
+    }
+  }, [])
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current
@@ -78,10 +90,22 @@ export function FloorGrid({ grid, showRegionOverlay, regionGrid }: FloorGridProp
     // Clear
     ctx.clearRect(0, 0, size, size)
 
+    // Draw Background Layout Image
+    if (imageRef.current) {
+      ctx.save()
+      ctx.globalAlpha = 0.6
+      ctx.drawImage(imageRef.current, 0, 0, size, size)
+      ctx.restore()
+    }
+
     // Draw cells
     for (let y = 0; y < GRID_SIZE; y++) {
       for (let x = 0; x < GRID_SIZE; x++) {
         const value = grid[y * GRID_SIZE + x]
+
+        // Skip drawing nearly empty cells to let image show through
+        if (value < 0.05) continue
+
         const [r, g, b] = pressureToColor(value)
 
         const cx = x * cellSize + gap / 2
@@ -89,7 +113,8 @@ export function FloorGrid({ grid, showRegionOverlay, regionGrid }: FloorGridProp
         const cw = cellSize - gap
         const ch = cellSize - gap
 
-        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`
+        // Use semi-transparent fill so map shows over image
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.min(0.85, value * 1.2 + 0.3)})`
         ctx.fillRect(cx, cy, cw, ch)
 
         // Glow effect for high pressure cells
@@ -100,6 +125,43 @@ export function FloorGrid({ grid, showRegionOverlay, regionGrid }: FloorGridProp
           ctx.fillRect(cx, cy, cw, ch)
           ctx.shadowBlur = 0
           ctx.shadowColor = "transparent"
+        }
+      }
+    }
+
+    // Draw Layout Overlay (Zones)
+    const layout = generateBuildingLayout()
+
+    for (let y = 0; y < GRID_SIZE; y++) {
+      for (let x = 0; x < GRID_SIZE; x++) {
+        const idx = y * GRID_SIZE + x
+        const cx = x * cellSize + gap / 2
+        const cy = y * cellSize + gap / 2
+        const cw = cellSize - gap
+        const ch = cellSize - gap
+
+        // Only draw special zones, skip walls (image shows walls)
+        if (layout.zones[idx] === "exit") {
+          // Exit marker
+          ctx.fillStyle = "rgba(50, 255, 100, 0.3)"
+          ctx.fillRect(cx, cy, cw, ch)
+          ctx.strokeStyle = "rgba(50, 255, 100, 0.8)"
+          ctx.lineWidth = 1
+          ctx.strokeRect(cx, cy, cw, ch)
+        } else if (layout.zones[idx] === "lift") {
+          // Lift marker
+          ctx.fillStyle = "rgba(50, 100, 255, 0.4)"
+          ctx.fillRect(cx, cy, cw, ch)
+          ctx.strokeStyle = "rgba(50, 100, 255, 0.9)"
+          ctx.lineWidth = 1
+          ctx.strokeRect(cx, cy, cw, ch)
+        } else if (layout.zones[idx] === "stair") {
+          // Stair marker
+          ctx.fillStyle = "rgba(255, 200, 50, 0.4)"
+          ctx.fillRect(cx, cy, cw, ch)
+          ctx.strokeStyle = "rgba(255, 200, 50, 0.9)"
+          ctx.lineWidth = 1
+          ctx.strokeRect(cx, cy, cw, ch)
         }
       }
     }

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { useSimulation } from "@/hooks/use-simulation"
 import { FloorGrid } from "@/components/floor-grid"
 import { StatsPanel } from "@/components/stats-panel"
@@ -11,6 +11,11 @@ import { Shield, Radio } from "lucide-react"
 export function Dashboard() {
   const { state, mode, setMode, isRunning, setIsRunning, reset } = useSimulation()
   const [showOverlay, setShowOverlay] = useState(true)
+  const [mounted, setMounted] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   return (
     <div className="flex min-h-screen flex-col bg-background lg:flex-row">
@@ -46,13 +51,12 @@ export function Dashboard() {
           </div>
           <div className="flex items-center gap-2 rounded-lg border border-border/50 bg-card/60 px-3 py-1.5 backdrop-blur-md">
             <Radio
-              className={`h-3.5 w-3.5 ${
-                isRunning
-                  ? mode === "stampede"
-                    ? "animate-pulse-glow text-neon-red"
-                    : "animate-pulse-glow text-neon-green"
-                  : "text-muted-foreground"
-              }`}
+              className={`h-3.5 w-3.5 ${isRunning
+                ? mode === "stampede"
+                  ? "animate-pulse-glow text-neon-red"
+                  : "animate-pulse-glow text-neon-green"
+                : "text-muted-foreground"
+                }`}
             />
             <span className="font-mono text-xs text-muted-foreground">
               {isRunning ? "LIVE" : "PAUSED"}
@@ -71,9 +75,9 @@ export function Dashboard() {
             />
             <p className="mt-2 font-mono text-xs text-muted-foreground">
               {`Sensors: 1,600`} | Regions: 100 | Tick:{" "}
-              {new Date(state.timestamp).toLocaleTimeString("en-US", {
+              {mounted ? new Date(state.timestamp).toLocaleTimeString("en-US", {
                 hour12: false,
-              })}
+              }) : "--:--:--"}
             </p>
           </div>
 

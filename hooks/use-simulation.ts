@@ -15,14 +15,31 @@ export interface SimulationState {
   timestamp: number
 }
 
+import { generateBuildingLayout, type BuildingLayout } from "@/lib/building-layout"
+
 const GRID_SIZE = 40
 const REGION_SIZE = 10
 const CELLS_PER_REGION = GRID_SIZE / REGION_SIZE // 4x4 cells per region
 
+let cachedLayout: BuildingLayout | null = null
+
+function getLayout(): BuildingLayout {
+  if (!cachedLayout) {
+    cachedLayout = generateBuildingLayout()
+  }
+  return cachedLayout
+}
+
 function createInitialGrid(): Float32Array {
   const grid = new Float32Array(GRID_SIZE * GRID_SIZE)
+  const layout = getLayout()
+
   for (let i = 0; i < grid.length; i++) {
-    grid[i] = Math.random() * 0.15
+    if (layout.walls[i]) {
+      grid[i] = 0
+    } else {
+      grid[i] = Math.random() * 0.15
+    }
   }
   return grid
 }
@@ -56,15 +73,20 @@ function addGaussianHotspot(
   radius: number,
   intensity: number
 ) {
+  const layout = getLayout()
   for (let y = Math.max(0, cy - radius); y < Math.min(GRID_SIZE, cy + radius); y++) {
     for (let x = Math.max(0, cx - radius); x < Math.min(GRID_SIZE, cx + radius); x++) {
+      const idx = y * GRID_SIZE + x
+      // Don't add pressure to walls
+      if (layout.walls[idx]) continue
+
       const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2)
       if (dist < radius) {
         const falloff = 1 - dist / radius
         const gaussian = Math.exp(-0.5 * (dist / (radius * 0.4)) ** 2)
-        grid[y * GRID_SIZE + x] = Math.min(
+        grid[idx] = Math.min(
           1,
-          grid[y * GRID_SIZE + x] + intensity * gaussian * falloff
+          grid[idx] + intensity * gaussian * falloff
         )
       }
     }
@@ -73,7 +95,13 @@ function addGaussianHotspot(
 
 function simulateNormal(grid: Float32Array): Float32Array {
   const next = new Float32Array(grid.length)
+  const layout = getLayout()
+
   for (let i = 0; i < grid.length; i++) {
+    if (layout.walls[i]) {
+      next[i] = 0
+      continue
+    }
     const drift = (Math.random() - 0.5) * 0.04
     next[i] = Math.max(0, Math.min(1, grid[i] * 0.97 + drift + Math.random() * 0.02))
   }
@@ -81,54 +109,137 @@ function simulateNormal(grid: Float32Array): Float32Array {
   if (Math.random() < 0.3) {
     const cx = Math.floor(Math.random() * GRID_SIZE)
     const cy = Math.floor(Math.random() * GRID_SIZE)
-    addGaussianHotspot(next, cx, cy, 4, 0.2)
+    // Only add if not a wall
+    if (!layout.walls[cy * GRID_SIZE + cx]) {
+      addGaussianHotspot(next, cx, cy, 4, 0.2)
+    }
   }
   return next
 }
 
 function simulateRunning(grid: Float32Array, tick: number): Float32Array {
   const next = new Float32Array(grid.length)
-  for (let i = 0; i < grid.length; i++) {
-    const drift = (Math.random() - 0.5) * 0.06
-    next[i] = Math.max(0, Math.min(1, grid[i] * 0.95 + drift + Math.random() * 0.03))
-  }
-  // Moving wave pattern
-  const waveCx = 10 + Math.sin(tick * 0.1) * 12
-  const waveCy = 20 + Math.cos(tick * 0.08) * 10
-  addGaussianHotspot(next, Math.round(waveCx), Math.round(waveCy), 7, 0.5)
+  const layout = getLayout()
 
-  // Secondary hotspot
-  const cx2 = 30 + Math.cos(tick * 0.12) * 8
-  const cy2 = 15 + Math.sin(tick * 0.15) * 12
-  addGaussianHotspot(next, Math.round(cx2), Math.round(cy2), 5, 0.35)
+  for (let i = 0; i < grid.length; i++) {
+    if (layout.walls[i]) {
+      next[i] = 0
+      continue
+    }
+
+    // Zone-based dynamics
+    const zone = layout.zones[i]
+    let decay = 0.96 // Faster decay generally
+    let noiseBase = 0.04 // More grain everywhere
+    let baseLevel = 0.15 // Base Green level to prevent disappearing pixels
+
+    // Critical Zones: Slower decay (pressure holds) and higher noise
+    if (zone === 'corridor' || zone === 'stair' || zone === 'lift' || zone === 'exit') {
+      decay = 0.98
+      noiseBase = 0.12 // Heavy grain in corridors
+      baseLevel = 0.35 // higher base for corridors (Yellow/Orange baseline)
+    }
+
+    const drift = (Math.random() - 0.5) * 0.04
+    next[i] = Math.max(baseLevel, Math.min(1, grid[i] * decay + drift + (Math.random() - 0.5) * noiseBase * 2))
+  }
+
+  // Add small random hotspots (General Chatter)
+  if (Math.random() < 0.3) {
+    const cx = Math.floor(Math.random() * GRID_SIZE)
+    const cy = Math.floor(Math.random() * GRID_SIZE)
+    if (!layout.walls[cy * GRID_SIZE + cx]) {
+      addGaussianHotspot(next, cx, cy, 4, 0.2)
+    }
+  }
+
+  // CRITICAL ZONES: Add specific moderate-pressure hotspots in corridors/stairs
+  // running mode specific logic
+  const criticalCount = 4 // More spots, less intense
+  for (let k = 0; k < criticalCount; k++) {
+    // Pick random corridor or stair
+    let targetIdx = -1
+    // 50% chance for corridor, 50% for stair/lift
+    if (Math.random() < 0.5 && layout.corridors.length > 0) {
+      targetIdx = layout.corridors[Math.floor(Math.random() * layout.corridors.length)]
+    } else {
+      const others = [...layout.stairs, ...layout.lifts]
+      if (others.length > 0) {
+        targetIdx = others[Math.floor(Math.random() * others.length)]
+      }
+    }
+
+    if (targetIdx !== -1) {
+      const tx = targetIdx % GRID_SIZE
+      const ty = Math.floor(targetIdx / GRID_SIZE)
+      // Moderate intensity (0.4 - 0.6) -> Yellow/Orange
+      // Less critical than before (was 0.6-0.8)
+      const intensity = 0.4 + Math.random() * 0.2
+      addGaussianHotspot(next, tx, ty, 4, intensity)
+    }
+  }
 
   return next
 }
 
 function simulateStampede(grid: Float32Array, tick: number): Float32Array {
   const next = new Float32Array(grid.length)
+  const layout = getLayout()
+
   for (let i = 0; i < grid.length; i++) {
+    if (layout.walls[i]) {
+      next[i] = 0
+      continue
+    }
     const drift = (Math.random() - 0.5) * 0.08
     next[i] = Math.max(0, Math.min(1, grid[i] * 0.92 + drift + Math.random() * 0.05))
   }
 
-  // Critical crush zone
-  const crushX = 20 + Math.sin(tick * 0.05) * 5
-  const crushY = 20 + Math.cos(tick * 0.04) * 5
-  addGaussianHotspot(next, Math.round(crushX), Math.round(crushY), 10, 0.9)
+  // 1. MAJOR ATTRACTION: All Exits
+  // People frantically trying to leave
+  layout.exits.forEach((exitIdx) => {
+    const ex = exitIdx % GRID_SIZE
+    const ey = Math.floor(exitIdx / GRID_SIZE)
+    // Intensity pulses with panic
+    const panicLevel = 0.8 + Math.sin(tick * 0.5) * 0.2
+    addGaussianHotspot(next, ex, ey, 8, panicLevel)
+  })
 
-  // Multiple panic waves spreading
-  for (let w = 0; w < 3; w++) {
-    const angle = (tick * 0.1 + w * 2.1)
-    const dist = 8 + Math.sin(tick * 0.15 + w) * 5
-    const wx = 20 + Math.cos(angle) * dist
-    const wy = 20 + Math.sin(angle) * dist
-    addGaussianHotspot(next, Math.round(wx), Math.round(wy), 6, 0.7)
+  // 2. Rushing Crowds (Moving from Center to Exits)
+  if (layout.exits.length > 0) {
+    // Create 5 concurrent "runners"
+    for (let i = 0; i < 5; i++) {
+      // Progress 0-1 matches tick, phased by i
+      const progress = ((tick * 0.05) + (i * 0.2)) % 1
+
+      // Start: Center Area (approx 20, 20)
+      // End: An exit
+      const targetExit = layout.exits[i % layout.exits.length]
+      const tx = targetExit % GRID_SIZE
+      const ty = Math.floor(targetExit / GRID_SIZE)
+
+      // Lerp
+      const cx = 20 + (tx - 20) * progress
+      const cy = 20 + (ty - 20) * progress
+
+      // Add "Runner" blob
+      if (!layout.walls[Math.floor(cy) * GRID_SIZE + Math.floor(cx)]) {
+        addGaussianHotspot(next, cx, cy, 3, 0.6)
+      }
+    }
   }
 
-  // Bottleneck pressure buildup
-  addGaussianHotspot(next, 10, 35, 5, 0.6 + Math.sin(tick * 0.2) * 0.2)
-  addGaussianHotspot(next, 35, 5, 4, 0.5 + Math.cos(tick * 0.18) * 0.15)
+  // 3. Choke Points: Narrow Corridors
+  // High pressure builds up in random corridor segments
+  if (layout.corridors.length > 0) {
+    // Pick a few random spots to be "stuck"
+    for (let k = 0; k < 3; k++) {
+      const idx = layout.corridors[Math.floor(Math.random() * layout.corridors.length)]
+      const cx = idx % GRID_SIZE
+      const cy = Math.floor(idx / GRID_SIZE)
+      addGaussianHotspot(next, cx, cy, 4, 0.5)
+    }
+  }
 
   return next
 }
